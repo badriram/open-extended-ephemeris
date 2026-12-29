@@ -1,0 +1,31 @@
+# Once a day, grade the published predictions whose seven days have passed against what the
+# satellites broadcast, and add the results to the accuracy-data branch:
+#   https://github.com/badriram/open-extended-ephemeris/tree/accuracy-data
+# Its history is only ever added to (never force-pushed). scripts/grade-published.sh has the details.
+name: grade
+on:
+  schedule:
+    - cron: "10 7 * * *"
+  workflow_dispatch:
+permissions:
+  contents: write   # push to accuracy-data
+  actions: read     # download the predictions publish.yml kept
+concurrency:
+  group: grade
+  cancel-in-progress: false
+jobs:
+  grade:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: cargo build --release
+      - name: Grade and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PUSH_REMOTE: https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git
+        run: WORK="$RUNNER_TEMP/grade" scripts/grade-published.sh
