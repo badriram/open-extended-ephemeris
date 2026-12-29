@@ -60,10 +60,10 @@ done < "$WORK/pushes"
 "$BIN" record --published "$WORK/published.tsv" --kept "$kept" --history "$history" ${new[@]+"${new[@]}"}
 
 cd "$history"
-git add predictions.csv grades.csv README.md
+git add predictions.csv grades.csv methods.csv README.md
 if git diff --cached --quiet; then echo "nothing new"; exit 0; fi
-# The two histories only ever grow: a line removed or changed means something is wrong.
-if git diff --cached --numstat -- predictions.csv grades.csv | awk '$2 != 0 { bad = 1 } END { exit !bad }'; then
+# The histories only ever grow: a line removed or changed means something is wrong.
+if git diff --cached --numstat -- predictions.csv grades.csv methods.csv | awk '$2 != 0 { bad = 1 } END { exit !bad }'; then
   echo "history lines would be lost; stopping" >&2; exit 1
 fi
 git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \

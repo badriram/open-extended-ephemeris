@@ -12,36 +12,40 @@ As far as we could find, this is the first open one: the method, the code and th
 
 ## How good it is
 
-Two backtests: predicted from 2026-10-13 06:00 and 2026-10-14 00:00 UTC with the data that was
-current then, then graded against what the satellites actually broadcast over the following days
-([results](results/2026-10-18-code-pipeline.md), `extended-ephemeris grade`). Range error is the
-satellite's contribution to the error of a distance measurement; a position is off by roughly
-twice it. Median / 95th percentile, both backtests:
+Graded on 152 predictions published between 18 October and 21 December 2026, against what the
+satellites actually broadcast over the seven days after each. Range error is the satellite's
+contribution to the error of a distance measurement; a position is off by roughly twice it. The
+middle prediction's median / 95th percentile, and in brackets the worst prediction's 95th percentile:
 
 | days ahead | GPS | Galileo |
 | --- | --- | --- |
-| 0-0.5 | 0.2-0.3 / 0.7-1.4 m | 0.1 / 0.5 m |
-| 1-1.5 | 0.3-0.5 / 2.9-3.3 m | 0.2 / 1.6-2.4 m |
-| 2-2.5 | 0.5-0.8 / 5.0-5.4 m | 0.3-0.4 / 2.3-5.9 m |
-| 3-3.5 | 0.8-1.3 / 6.2-8.4 m | 0.5-0.7 / 4.4-7.8 m |
-| 4-4.5 | 1.3-1.5 / 8.3-10.8 m | 0.7-1.1 / 5.8-6.0 m |
-| 4.5-5 | 1.8 / 12.2 m | 1.5 / 6.9 m |
+| 0-0.5 | 0.2 / 0.8 m (2) | 0.1 / 0.8 m (12) |
+| 1-1.5 | 0.4 / 2.4 m (5) | 0.2 / 1.5 m (7) |
+| 2-2.5 | 0.7 / 4.2 m (11) | 0.4 / 2.5 m (12) |
+| 3-3.5 | 1.1 / 6.2 m (16) | 0.7 / 2.9 m (12) |
+| 4-4.5 | 1.6 / 7.8 m (20) | 1.0 / 4.2 m (17) |
+| 5-5.5 | 2.2 / 9.3 m (22) | 1.9 / 5.5 m (14) |
+| 6.5-7 | 3.1 / 10.7 m (27) | 5.2 / 10.2 m (18) |
 
-So after five days offline, a first fix is typically a few metres out, and the receiver replaces
-the prediction with the satellites' own data once it has tracked them for about 30 s. Every
-record also states its own accuracy (URA for GPS, SISA for Galileo), which the range error
-exceeded in at most about 4% of samples, so a receiver can weight an aged or poorly behaved satellite
-down. These figures are at least as good as every published consumer-grade extended-ephemeris
-result we found. The clock model alone was also tested over the whole of 2025 (every 6 hours,
-[results](results/2025-clock-backtest.md)): GPS day 4-5 clock error median 2.0 m, 95th
-percentile 13 m, with no seasonal variation.
-
-The two backtests were good weeks. Thirty published predictions from October to December, graded to day 7
-([results](results/2026-12-29-published-predictions.md)), have similar medians but a longer tail: at
-4.5-5 days typically 2.1 / 19 m for GPS and 1.2 / 13 m for Galileo, and at 6.5-7 days 3.6 / 30 m and
-5.5 / 23 m. A satellite that is moved during the week can be wrong by kilometres. Every published
-prediction is now graded once its week has passed, and the results are added daily to the
+These are with today's rules for leaving satellites out, applied afterwards to those predictions with
+only what was known when each was made ([results](results/2026-12-29-withholding.md)). As they were
+published, without the rules, the 95th percentiles at 6.5-7 days were 30 m and 21 m. Every published
+prediction is also graded once its week has passed, and the results are added daily to the
 [accuracy-data branch](https://github.com/badriram/open-extended-ephemeris/tree/accuracy-data).
+
+**A satellite that is moved during the week is wrong by kilometres afterwards.** The US operators
+announce most GPS moves 3 to 8 days ahead, and the affected records are then left out. That caught 59
+of 70 cases, and 3 more were caught just after the move. A move announced after you downloaded the
+file is not caught, and a file already downloaded cannot be corrected: fetch a new one whenever there
+is a network. Unplanned failures and Galileo moves are not announced to this program either.
+
+After five days offline, orbit and clock errors alone put a first fix typically about 5 m out, and
+20 m or less in 95% of cases; the receiver replaces the prediction with the satellites' own data once it has tracked them for
+about 30 s. Every record also states its own accuracy (URA for GPS, SISA for Galileo), which the
+range error exceeded in at most 1.4% of samples at any age, so a receiver can weight an aged or poorly behaved satellite
+down (Galileo's field stops at 6 m). The clock model alone was also tested over the whole of 2025
+(every 6 hours, [results](results/2025-clock-backtest.md)): GPS day 4-5 clock error median 2.0 m,
+95th percentile 13 m, with no seasonal variation.
 
 No receiver has yet been given predicted records (they are ordinary records with a current reference time,
 which receivers accept from other sources).
@@ -71,7 +75,11 @@ Per satellite, with plain physics and least squares (no machine learning):
    98% of the remaining error, and the quadratic cut the five-day median from 4.7 m to 2.2 m. The
    clock history travels in `fit-state.txt`, so a run downloads only the newest broadcasts.
 7. **State each record's accuracy**: the population figure for its age, or more for a satellite
-   whose clock failed to predict its own last 1.5 days.
+   whose clock has lately predicted itself badly.
+8. **Leave out what cannot be trusted** ([results](results/2026-12-29-withholding.md)): satellites
+   about to be moved, from the planned start on (from the US Coast Guard's list of GPS notices); those
+   unhealthy or no longer where predicted; and records whose own stated accuracy is worse than 60 m,
+   as long as 24 GPS and 18 Galileo satellites remain.
 
 Galileo's three remaining IOV satellites (E11, E12, E19) are left out: their clocks are ten times
 less predictable than the rest ([results](results/2025-clock-backtest.md)).
@@ -107,7 +115,7 @@ broadcasts it needs from BKG, and writes:
 | `gps-7d.rnx` | the predicted records as **RINEX 3.04** navigation data: ~31 GPS and ~25 Galileo satellites, one every 2 h, 7 days |
 | `gps-7d-ubx.bin` | the same as **u-blox UBX-MGA-GPS-EPH and UBX-MGA-GAL-EPH** frames (~370 kB) for u-blox M8, M9 and M10 receivers |
 | `gps-7d-casic.bin` | the GPS records as **CASIC MSG-GPSEPH** frames (~215 kB) for AT6558 receivers: Quectel L76K, ATGM336H and others |
-| `gps-7d.json` | when and from what it was made, fit quality, and a self-check against the satellites' current broadcasts (the run fails if that check is off) |
+| `gps-7d.json` | when and from what it was made, fit quality, which satellites were left out and why (`withheld`), whether the list of planned outages could be read (`planned_outages`), and a self-check against the satellites' current broadcasts (the run fails if that check is off) |
 | `fit-state.txt` | each satellite's fitted state and recent broadcast clocks (~100 kB); `--warm fit-state.txt` starts the next run from it, and the run then needs only the newest broadcasts |
 
 **A whole run takes 17-35 seconds** on 14 cores, downloads aside: 56 satellites, each fitted to
@@ -117,7 +125,7 @@ takes about 3 seconds. The first version, in Python, took 5.6 minutes for that.
 The file names keep `gps-` so that existing links keep working. Other options: `--source
 auto|code|igs`, `--systems G` (GPS only), `--sp3 FILE|URL[,FILE|URL...] --erp FILE|URL` with
 `--prediction-start TIME` for an orbit that is all prediction, and `--rinex FILE|URL ...` to predict from given
-files, `--eop FILE|URL|none` (Bulletin A; default the latest from the IERS), `--days N`, `--jobs N`,
+files, `--advisory current|none|FILE` (planned GPS outages), `--eop FILE|URL|none` (Bulletin A; default the latest from the IERS), `--days N`, `--jobs N`,
 and for experiments `--clock line|harmonic|harmonic-drift|broadcast-line:DAYS|broadcast-quad:DAYS`,
 `--srp-sigma S1,...,S9`, `--no-tides`, `--no-relativity`, `--box-wing`
 (a priori Galileo radiation pressure from GSC metadata), `--no-antenna-offset`, and
@@ -164,12 +172,16 @@ The branch holds only the latest files:
   broadcasts a different kind of ephemeris (positions and velocities, not Keplerian elements).
   CASIC output is GPS only.
 - CODE's orbit covers at most five days; days 5-7 are our own extension and less accurate, for Galileo above all.
-- Satellites that manoeuvre or whose clocks jump during the week will be wrong until the next
-  run; the receiver still recovers by downloading their real orbit data.
+- A satellite that is moved without notice in time, or whose clock jumps, during the week is wrong
+  until you download a newer file; the receiver still recovers by downloading its real orbit data.
+- A satellite may have no records for part of the week. Pick records within 2 h of now, as `select`
+  does, never merely the nearest.
 - No receiver test with predicted records yet.
 
 ## Credits and sources
 
+- The US Coast Guard [Navigation Center](https://www.navcen.uscg.gov/): GPS Operational Advisories
+  and NANUs, for planned satellite outages.
 - [IERS](https://www.iers.org/) Bulletin A Earth orientation predictions; IERS Conventions 2010
   for the solid Earth tide.
 - CODE, the Center for Orbit

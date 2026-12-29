@@ -46,8 +46,8 @@ start about every two days), so these are not 30 independent trials.
   than 1 km, up to 121 km: G08 (starts 18 to 22 October), G18 (24 to 28 October), G12 (5 to
   9 November) and G06 (28 November and 2 December). Each was flagged unhealthy for some hours in
   the days graded, and its clock rate was the same afterwards, which points to an orbit manoeuvre.
-  No prediction can know of one in advance; the file served to users is wrong for that satellite
-  until the next run.
+  The file served to users is wrong for that satellite until a newer one is downloaded. Most such moves
+  are announced days ahead, and are now left out ([results](2026-12-29-withholding.md)).
 - **Poor clocks: tens to hundreds of metres, up to 2.4 km.** E09 was the worst Galileo satellite in
   most weeks until it was set unhealthy on 17 November and dropped out of the predictions. E04 and
   G03 are among the worst in nearly every week, and are still predicted.

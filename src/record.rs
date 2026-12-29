@@ -7,11 +7,15 @@
 //! files (ID.rnx, ID.json) and the history so far. Out, in the history folder:
 //!   predictions.csv  one line per publication: graded, or a gap and why
 //!   grades.csv       per graded prediction, constellation and half-day of age
+//!   methods.csv      which rules made each graded prediction (predict::METHOD), so that figures from
+//!                    before and after a change are never mixed. It came later than the other two:
+//!                    predictions graded before it began are method 1.
 //!   README.md        the summary, rewritten each time
 //! Anything missing is a reason to try again the next day; after GIVE_UP_DAYS it becomes a gap.
 use crate::fetch::{brdc_urls, read_text};
 use crate::grade::{bins, compare};
 use crate::linalg::median;
+use crate::predict::METHOD;
 use crate::rinex::{read_nav, sat_sys, Navs};
 use crate::select::parse_iso;
 use crate::time::*;
@@ -33,26 +37,30 @@ const SETTLE: f64 = 3.0 * 3600.0;
 const PREDICTIONS_HEADER: &str = "id,published,made,prediction_start,orbit_source,orbit_files,gps_satellites,galileo_satellites,status,reason";
 const GRADES_HEADER: &str = "id,system,age_from_days,age_to_days,satellites,samples,expected_samples,median_m,p95_m,worst_m,samples_over_stated";
 
+const METHODS_HEADER: &str = "id,method";
+
 pub struct Published { pub id: String, pub time: String, pub state: String }
 
 #[derive(Clone, Default)]
-struct Prediction { id: String, published: String, made: String, start: String, source: String, graded: bool, reason: String }
+struct Prediction { id: String, published: String, made: String, start: String, source: String, graded: bool, reason: String, method: u32 }
 
 #[derive(Clone)]
-struct Grade { id: String, sys: char, bin: usize, samples: usize, median: f64, p95: f64, worst: f64, over: usize }
+struct Grade { id: String, sys: char, bin: usize, satellites: usize, samples: usize, median: f64, p95: f64, worst: f64, over: usize }
 
-/// The history: both files' text exactly as read, plus what was parsed from it.
-pub struct History { predictions_csv: String, grades_csv: String, predictions: Vec<Prediction>, grades: Vec<Grade> }
+/// The history: the files' text exactly as read, plus what was parsed from it.
+pub struct History { predictions_csv: String, grades_csv: String, methods_csv: String, predictions: Vec<Prediction>, grades: Vec<Grade> }
 
 impl History {
     pub fn empty() -> History {
-        History { predictions_csv: format!("{PREDICTIONS_HEADER}\n"), grades_csv: format!("{GRADES_HEADER}\n"), predictions: vec![], grades: vec![] }
+        History { predictions_csv: format!("{PREDICTIONS_HEADER}\n"), grades_csv: format!("{GRADES_HEADER}\n"),
+                  methods_csv: format!("{METHODS_HEADER}\n"), predictions: vec![], grades: vec![] }
     }
 
     /// Read and check the whole history. Any damage is an error: it must stop the run, not start a
-    /// new history over the old one.
-    pub fn parse(predictions_csv: String, grades_csv: String) -> Result<History, String> {
-        let mut h = History { predictions_csv, grades_csv, ..History::empty() };
+    /// new history over the old one. `methods_csv` is None in a history from before it.
+    pub fn parse(predictions_csv: String, grades_csv: String, methods_csv: Option<String>) -> Result<History, String> {
+        let methods_csv = methods_csv.unwrap_or(format!("{METHODS_HEADER}\n"));
+        let mut h = History { predictions_csv, grades_csv, methods_csv, ..History::empty() };
         let rows = |text: &str, header: &str, name: &str| -> Result<Vec<Vec<String>>, String> {
             if !text.ends_with('\n') || text.lines().next() != Some(header) { return Err(format!("{name}: damaged or not a history")); }
             let n = header.split(',').count();
@@ -64,12 +72,12 @@ impl History {
         for v in rows(&h.predictions_csv, PREDICTIONS_HEADER, "predictions.csv")? {
             if v[8] != "graded" && v[8] != "gap" { return Err(format!("predictions.csv: status {}", v[8])); }
             h.predictions.push(Prediction { id: v[0].clone(), published: v[1].clone(), made: v[2].clone(), start: v[3].clone(),
-                                            source: v[4].clone(), graded: v[8] == "graded", reason: v[9].clone() });
+                                            source: v[4].clone(), graded: v[8] == "graded", reason: v[9].clone(), method: 1 });
         }
         for v in rows(&h.grades_csv, GRADES_HEADER, "grades.csv")? {
             let num = |k: usize| v[k].parse::<f64>().map_err(|_| format!("grades.csv: {} is not a number", v[k]));
             h.grades.push(Grade { id: v[0].clone(), sys: v[1].chars().next().unwrap_or('?'), bin: (num(2)? * 2.0).round() as usize,
-                                  samples: num(5)? as usize, median: num(7)?, p95: num(8)?, worst: num(9)?, over: num(10)? as usize });
+                                  satellites: num(4)? as usize, samples: num(5)? as usize, median: num(7)?, p95: num(8)?, worst: num(9)?, over: num(10)? as usize });
         }
         let mut bins_of: BTreeMap<&str, usize> = BTreeMap::new();
         for g in &h.grades { *bins_of.entry(&g.id).or_default() += 1; }
@@ -77,6 +85,16 @@ impl History {
         if graded.iter().any(|id| bins_of.get(id).map_or(true, |n| n % BINS != 0)) || bins_of.keys().any(|id| !graded.contains(id)) {
             return Err("predictions.csv and grades.csv do not match".into());
         }
+        let mut methods: BTreeMap<String, u32> = BTreeMap::new();
+        for v in rows(&h.methods_csv, METHODS_HEADER, "methods.csv")? {
+            methods.insert(v[0].clone(), v[1].parse().map_err(|_| format!("methods.csv: method {}", v[1]))?);
+        }
+        // from the first one listed on, every graded prediction is
+        let mut listed = 0;
+        for p in h.predictions.iter_mut().filter(|p| p.graded) {
+            match methods.get(&p.id) { Some(m) => { p.method = *m; listed += 1; } None if listed > 0 => return Err(format!("methods.csv: {} is missing", p.id)), None => {} }
+        }
+        if listed != methods.len() { return Err("methods.csv and predictions.csv do not match".into()); }
         Ok(h)
     }
 
@@ -84,6 +102,7 @@ impl History {
         let clean = |s: &str| s.replace([',', '\n', '\r'], ";");
         self.predictions_csv += &format!("{},{},{},{},{},{},{},{},{},{}\n", p.id, p.published, p.made, p.start, p.source, clean(orbit_files),
                                          sats.0, sats.1, if p.graded { "graded" } else { "gap" }, clean(&p.reason));
+        if p.graded { self.methods_csv += &format!("{},{}\n", p.id, p.method); }
         for (line, g) in grades { self.grades_csv += &line; self.grades.push(g); }
         self.predictions.push(Prediction { reason: clean(&p.reason), ..p });
     }
@@ -93,6 +112,13 @@ impl History {
 fn json_str(text: &str, key: &str) -> Option<String> {
     let rest = text.split_once(&format!("\"{key}\":"))?.1.trim_start().strip_prefix('"')?;
     Some(rest.split_once('"')?.0.to_string())
+}
+
+/// The "method" number in gps-7d.json; the first method did not write one.
+fn method(json: &str) -> Result<u32, String> {
+    let Some((_, rest)) = json.split_once("\"method\":") else { return Ok(1) };
+    let n: String = rest.trim_start().chars().take_while(|c| c.is_ascii_digit()).collect();
+    n.parse().map_err(|_| "gps-7d.json: \"method\" is not a number".into())
 }
 
 fn day_of(t: f64) -> i64 { ((t + UNIX_GPS0) / DAY).floor() as i64 }
@@ -138,7 +164,7 @@ fn grade_one(id: &str, rnx: &str, start: f64, now: f64, truth: &mut dyn FnMut(i6
             if ![b.median, b.p95, b.worst].iter().all(|x| x.is_finite()) { return Err(format!("range error of {sys} is not a number at day {:.1}", b.from)); }
             rows.push((format!("{id},{sys},{:.1},{:.1},{},{},{},{:.3},{:.3},{:.3},{}\n", b.from, b.from + 0.5, b.satellites, b.samples, b.expected,
                                b.median, b.p95, b.worst, b.over),
-                       Grade { id: id.into(), sys, bin: i, samples: b.samples, median: b.median, p95: b.p95, worst: b.worst, over: b.over }));
+                       Grade { id: id.into(), sys, bin: i, satellites: b.satellites, samples: b.samples, median: b.median, p95: b.p95, worst: b.worst, over: b.over }));
         }
     }
     Ok(((count('G'), count('E')), rows))
@@ -158,6 +184,7 @@ pub fn update(h: &mut History, published: &[Published], now: f64, files: &dyn Fn
             ("kept", Some((rnx, json))) => (|| {
                 p.made = json_str(&json, "made").ok_or("gps-7d.json: no \"made\"")?;
                 p.start = json_str(&json, "prediction_starts").ok_or("gps-7d.json: no \"prediction_starts\"")?;
+                p.method = method(&json)?;
                 let orbit = json_str(&json, "orbit").or_else(|| json_str(&json, "igs_orbit")).ok_or("gps-7d.json: no \"orbit\"")?;
                 orbit_files = orbit.split(',').map(|f| f.rsplit('/').next().unwrap_or(f)).collect::<Vec<_>>().join(";");
                 p.source = if orbit.contains("COD0OPSPRD") { "CODE" } else if orbit.contains("IGS0OPSULT") { "IGS" } else { "other" }.into();
@@ -180,14 +207,15 @@ pub fn update(h: &mut History, published: &[Published], now: f64, files: &dyn Fn
 
 /// One constellation's table over a set of predictions.
 fn table(h: &History, ids: &BTreeSet<&str>, sys: char) -> String {
-    let mut out = String::from("| days ahead | predictions | median | 95% | 95%, worst prediction | worst sample | over stated accuracy |\n| --- | --- | --- | --- | --- | --- | --- |\n");
+    let mut out = String::from("| days ahead | predictions | satellites | median | 95% | 95%, worst prediction | worst sample | over stated accuracy |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n");
     for i in 0..BINS {
         let g: Vec<&Grade> = h.grades.iter().filter(|g| g.sys == sys && g.bin == i && ids.contains(g.id.as_str())).collect();
         if g.is_empty() { return "No predictions graded.\n".into(); }
         let typical = |f: &dyn Fn(&Grade) -> f64| median(&mut g.iter().map(|x| f(x)).collect());
         let most = |f: &dyn Fn(&Grade) -> f64| g.iter().map(|x| f(x)).fold(0.0, f64::max);
         let (over, n) = g.iter().fold((0, 0), |a, x| (a.0 + x.over, a.1 + x.samples));
-        out += &format!("| {:.1}-{:.1} | {} | {:.2} m | {:.1} m | {:.1} m | {:.1} m | {:.1}% |\n", 0.5 * i as f64, 0.5 * (i + 1) as f64, g.len(),
+        out += &format!("| {:.1}-{:.1} | {} | {:.1} | {:.2} m | {:.1} m | {:.1} m | {:.1} m | {:.1}% |\n", 0.5 * i as f64, 0.5 * (i + 1) as f64, g.len(),
+                        g.iter().map(|x| x.satellites as f64).sum::<f64>() / g.len() as f64,
                         typical(&|x| x.median), typical(&|x| x.p95), most(&|x| x.p95), most(&|x| x.worst), 100.0 * over as f64 / n as f64);
     }
     out
@@ -204,16 +232,24 @@ off by roughly twice it. Each prediction gets a median and a 95th percentile per
 The median and 95% columns are the middle prediction's; the next is the worst prediction's. \"Over\n\
 stated accuracy\" is the share of samples whose error exceeded the accuracy the record itself states.\n\
 Consecutive predictions overlap, so they are not independent.\n");
-    let month: Vec<&Prediction> = h.predictions.iter().filter(|p| parse_iso(&p.published).map_or(false, |t| t + 7.0 * DAY >= now - 30.0 * DAY)).collect();
-    for (title, set) in [("All time", h.predictions.iter().collect::<Vec<_>>()), ("Last 30 days (predictions whose week ended in them)", month)] {
-        let graded: Vec<&&Prediction> = set.iter().filter(|p| p.graded).collect();
-        let gaps = set.len() - graded.len();
+    out += &format!("\nPredictions are kept apart by the method that made them. Method {METHOD}, the current one, leaves out\n\
+satellites that are about to be moved, have just been, or have too poor a clock, so its figures are\n\
+over fewer satellites (the third column). Method 1 published them all.\n");
+    let gaps = h.predictions.iter().filter(|p| !p.graded).count();
+    out += &format!("\n{} published predictions graded, {gaps} could not be.\n", h.predictions.len() - gaps);
+    let recent = |p: &&Prediction| parse_iso(&p.published).map_or(false, |t| t + 7.0 * DAY >= now - 30.0 * DAY);
+    let of = |m: u32| h.predictions.iter().filter(move |p| p.graded && p.method == m);
+    let mut sets: Vec<(String, Vec<&Prediction>)> = vec![
+        (format!("Method {METHOD}, all time"), of(METHOD).collect()),
+        (format!("Method {METHOD}, last 30 days (predictions whose week ended in them)"), of(METHOD).filter(recent).collect())];
+    for m in (1..METHOD).rev() { sets.push((format!("Method {m}, no longer used"), of(m).collect())); }
+    for (title, graded) in sets {
         out += &format!("\n## {title}\n\n");
-        if graded.is_empty() { out += &format!("No predictions graded; {gaps} could not be.\n"); continue; }
+        if graded.is_empty() { out += "No predictions graded.\n"; continue; }
         let starts: BTreeSet<&str> = graded.iter().map(|p| p.start.as_str()).collect();
         let mut by: BTreeMap<&str, usize> = BTreeMap::new();
         for p in &graded { *by.entry(&p.source).or_default() += 1; }
-        out += &format!("{} predictions graded, starting {} to {} (orbit source: {}). {gaps} could not be graded.\n", graded.len(),
+        out += &format!("{} predictions graded, starting {} to {} (orbit source: {}).\n", graded.len(),
                         starts.first().unwrap(), starts.last().unwrap(), by.iter().map(|(s, n)| format!("{s} {n}")).collect::<Vec<_>>().join(", "));
         let ids: BTreeSet<&str> = graded.iter().map(|p| p.id.as_str()).collect();
         out += &format!("\n### GPS\n\n{}\n### Galileo\n\n{}", table(h, &ids, 'G'), table(h, &ids, 'E'));
@@ -230,6 +266,7 @@ Consecutive predictions overlap, so they are not independent.\n");
     }
     out + "\n## Files\n\n\
 - `predictions.csv`: one line per published prediction; `id` is its commit on `ephemeris-data`.\n\
+- `methods.csv`: the method that made each graded prediction (those graded before the file began are method 1).\n\
 - `grades.csv`: per graded prediction, constellation (G, E) and half-day of age. `expected_samples` minus `samples` is what the satellites did not broadcast.\n\n\
 Broadcasts: International GNSS Service (IGS), via BKG. MIT licence.\n"
 }
@@ -264,12 +301,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
         return Err("record needs --published, --kept and --history".into());
     };
     let file = |name: &str| Path::new(&history).join(name);
+    const FILES: [&str; 3] = ["predictions.csv", "grades.csv", "methods.csv"];
     let mut h = if new {
-        if file("predictions.csv").exists() || file("grades.csv").exists() { return Err("--new, but there is a history already".into()); }
+        if FILES.iter().any(|f| file(f).exists()) { return Err("--new, but there is a history already".into()); }
         History::empty()
     } else {
         let read = |n: &str| std::fs::read_to_string(file(n)).map_err(|e| format!("{n}: {e} (--new starts a history)"));
-        History::parse(read("predictions.csv")?, read("grades.csv")?)?
+        let methods = if file("methods.csv").exists() { Some(read("methods.csv")?) } else { None };
+        History::parse(read("predictions.csv")?, read("grades.csv")?, methods)?
     };
     let list = std::fs::read_to_string(&published).map_err(|e| format!("{published}: {e}"))?;
     let list: Vec<Published> = list.lines().map(|l| {
@@ -282,7 +321,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut truth = |day: i64| days.entry(day).or_insert_with(|| broadcasts(dir.as_deref(), day)).clone();
     let (now, before) = (now_gps(), (h.predictions.len(), h.predictions.iter().filter(|p| p.graded).count()));
     let waiting = update(&mut h, &list, now, &files, &mut truth)?;
-    for (name, text) in [("predictions.csv", &h.predictions_csv), ("grades.csv", &h.grades_csv), ("README.md", &summary(&h, &waiting, now))] {
+    for (name, text) in [("predictions.csv", &h.predictions_csv), ("grades.csv", &h.grades_csv), ("methods.csv", &h.methods_csv), ("README.md", &summary(&h, &waiting, now))] {
         std::fs::write(file(name), text).map_err(|e| format!("{name}: {e}"))?;
     }
     let graded = h.predictions.iter().filter(|p| p.graded).count() - before.1;
@@ -416,7 +455,7 @@ mod tests {
             // it never came
             assert!(update(&mut h, &[publication("a", "kept")], at(18.5), &files, &mut |d| source(d)).unwrap().is_empty());
             assert!(h.grades.is_empty() && !h.predictions[0].graded && h.predictions[0].reason.contains(why));
-            assert!(summary(&h, &[], at(18.5)).contains("1 could not be"));
+            assert!(summary(&h, &[], at(18.5)).contains("0 published predictions graded, 1 could not be"));
         }
     }
 
@@ -438,14 +477,39 @@ mod tests {
     fn history_survives_and_damage_stops_the_run() {
         let h = graded();
         let (p, g) = (h.predictions_csv.clone(), h.grades_csv.clone());
-        let mut h = History::parse(p.clone(), g.clone()).unwrap();
+        let mut h = History::parse(p.clone(), g.clone(), Some(h.methods_csv.clone())).unwrap();
         update(&mut h, &[publication("a", "kept"), publication("c", "gone")], at(9.0), &files, &mut truth).unwrap();
         assert!(h.predictions_csv.starts_with(&p) && h.predictions_csv.len() > p.len());
         assert_eq!(h.grades_csv, g);
         for (p, g) in [(String::new(), g.clone()), ("404: Not Found".into(), g.clone()), (p.clone(), String::new()),
                        (p.clone(), g[..g.len() - 9].into()), (p.clone(), format!("{GRADES_HEADER}\n")),
                        (format!("{PREDICTIONS_HEADER}\n"), g.clone())] {
-            assert!(History::parse(p, g).is_err());
+            assert!(History::parse(p, g, None).is_err());
         }
+    }
+
+    #[test]
+    fn methods_are_never_mixed() {
+        // a history from before methods.csv: method 1
+        let old = graded();
+        let mut h = History::parse(old.predictions_csv.clone(), old.grades_csv.clone(), None).unwrap();
+        assert_eq!(h.predictions[0].method, 1);
+        // the next one says method 2, was made at another time, and has no error at all
+        let new = |_: &str| Some((write_nav(&week().into_iter().map(|(sv, mut r)| { r.af0 = 1e-4; (sv, r) }).collect::<Vec<_>>(), &[]),
+                                  json().replacen(START, "2026-12-01T00:00:05Z", 1).replace("\"orbit\"", "\"method\": 2,\n  \"orbit\"")));
+        update(&mut h, &[publication("n", "kept")], at(9.0), &new, &mut truth).unwrap();
+        assert_eq!(h.methods_csv, "id,method\nn,2\n");
+        assert_eq!(h.predictions.iter().map(|p| p.method).collect::<Vec<_>>(), [1, 2]);
+        let text = summary(&h, &[], at(9.0));
+        let (now, before) = text.split_once("## Method 1").unwrap();
+        assert!(now.contains("1 predictions graded") && now.contains("| 6.5-7.0 | 1 | 1.0 | 0.00 m |") && !now.contains("| 6.5-7.0 | 1 | 1.0 | 6."), "{now}");
+        assert!(before.contains("| 6.5-7.0 | 1 | 1.0 | 6."), "{before}");
+        // read back the same; a lost or damaged list is an error
+        let (p, g) = (h.predictions_csv.clone(), h.grades_csv.clone());
+        assert_eq!(History::parse(p.clone(), g.clone(), Some(h.methods_csv.clone())).unwrap().predictions[1].method, 2);
+        for bad in ["", "id,method\nx,2\n", "id,method\na,1\n", "id,method\nn,two\n"] {
+            assert!(History::parse(p.clone(), g.clone(), Some(bad.into())).is_err(), "{bad}");
+        }
+        assert!(method("{\"method\": \"x\"}").is_err());
     }
 }
