@@ -2,9 +2,9 @@
 
 **open-extended-ephemeris** predicts GPS and Galileo broadcast ephemeris a week ahead (extended ephemeris, the
 open counterpart to u-blox AssistNow Offline / MediaTek EPO), so a receiver cold-starts in seconds
-for days without a network. One Rust program, `extended-ephemeris`; MIT. README.md has the method
-and the headline numbers; `results/` has every experiment, including the ones that did nothing.
-Keep both current when a result changes.
+for days without a network. One Rust program, `extended-ephemeris`; MIT. README.md says how
+to use it and how good it is, and stays short; DETAILS.md has the method and the options; `results/`
+has every experiment, including the ones that did nothing. Keep all three current when a result changes.
 
 ## Structure
 
