@@ -34,8 +34,16 @@ exceeded in at most about 4% of samples, so a receiver can weight an aged or poo
 down. These figures are at least as good as every published consumer-grade extended-ephemeris
 result we found. The clock model alone was also tested over the whole of 2025 (every 6 hours,
 [results](results/2025-clock-backtest.md)): GPS day 4-5 clock error median 2.0 m, 95th
-percentile 13 m, with no seasonal variation. Days 5-7 have not been graded yet, and no receiver
-has yet been given predicted records (they are ordinary records with a current reference time,
+percentile 13 m, with no seasonal variation.
+
+The two backtests were good weeks. Thirty published predictions from October to December, graded to day 7
+([results](results/2026-12-29-published-predictions.md)), have similar medians but a longer tail: at
+4.5-5 days typically 2.1 / 19 m for GPS and 1.2 / 13 m for Galileo, and at 6.5-7 days 3.6 / 30 m and
+5.5 / 23 m. A satellite that is moved during the week can be wrong by kilometres. Every published
+prediction is now graded once its week has passed, and the results are added daily to the
+[accuracy-data branch](https://github.com/badriram/open-extended-ephemeris/tree/accuracy-data).
+
+No receiver has yet been given predicted records (they are ordinary records with a current reference time,
 which receivers accept from other sources).
 
 ## How it works
@@ -155,7 +163,7 @@ The branch holds only the latest files:
 - GPS and Galileo. BeiDou and GLONASS are not predicted; CODE's file has GLONASS, but GLONASS
   broadcasts a different kind of ephemeris (positions and velocities, not Keplerian elements).
   CASIC output is GPS only.
-- Two backtests, of 4.5 and 5 days. Days 5-7 are extrapolated and not yet graded.
+- CODE's orbit covers at most five days; days 5-7 are our own extension and less accurate, for Galileo above all.
 - Satellites that manoeuvre or whose clocks jump during the week will be wrong until the next
   run; the receiver still recovers by downloading their real orbit data.
 - No receiver test with predicted records yet.

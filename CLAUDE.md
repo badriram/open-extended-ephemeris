@@ -31,7 +31,11 @@ Keep both current when a result changes.
   reports how often range error exceeded each record's stated accuracy.
 - `vendor/erfa/` — 37 ERFA 2.0.1 files, **unmodified**, BSD-3-Clause, compiled by `build.rs`.
 - `.github/workflows/publish.yml` — runs four times a day and force-pushes the outputs to the
-  `ephemeris-data` branch, which holds only the latest files. Consumers fetch from there.
+  `ephemeris-data` branch, which holds only the latest files. Consumers fetch from there. It also
+  keeps each prediction for 21 days as an artifact named after the published commit.
+- `.github/workflows/grade.yml`, `scripts/grade-published.sh`, `src/record.rs` — daily: grade every
+  published prediction whose week has passed (same comparison as `grade`) and append to the
+  `accuracy-data` branch. That history is append-only: never force-push or rewrite it.
 
 ## Conventions
 
@@ -79,7 +83,7 @@ A run takes 17-35 s of computing on 14 cores (about 3 s from the IGS orbit). BKG
 ultra-rapid products under `root_ftp/IGS/products/<gps week>/`; daily broadcast files are under
 `root_ftp/IGS/BRDC/<year>/<doy>/` for the recent past and for past years (older years have also
 lived under `root_ftp/IGS/obs/<year>/<doy>/`). CODE keeps its predictions in the S3 bucket above
-(list with `?list-type=2&prefix=CODE/COD0OPSPRD_`). Backtests need the orbit file that was newest
+(list with `?list-type=2&prefix=CODE/COD0OPSPRD_`), but only for about 17 days, and rewrites some of them later. Backtests need the orbit file that was newest
 at the start time plus broadcasts from five days before it to the end of the graded span.
 
 ## Related

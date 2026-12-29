@@ -25,6 +25,7 @@ jobs:
       - name: Predict seven days
         run: ./target/release/extended-ephemeris --out out $( [ -f warm.txt ] && echo --warm warm.txt )
       - name: Publish to ephemeris-data
+        id: publish
         run: |
           cd out
           cp ../LICENSE .
@@ -44,3 +45,16 @@ jobs:
           git add -A
           git commit -q -m "Predicted GPS and Galileo orbit data, $(jq -r .prediction_starts gps-7d.json)"
           git push -q -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" ephemeris-data
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      # Kept for grade.yml, which grades it once its week has passed; the branch holds only the latest.
+      - name: Keep this prediction for grading
+        if: steps.publish.outputs.commit
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: prediction-${{ steps.publish.outputs.commit }}
+          path: |
+            out/gps-7d.rnx
+            out/gps-7d.json
+          retention-days: 21
+          if-no-files-found: error
