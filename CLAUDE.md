@@ -19,6 +19,10 @@ Keep both current when a result changes.
   so `latest_code_prd` joins the previous file in front while the newest starts in the future.
 - Galileo IOV satellites E11, E12, E19 are excluded (`EXCLUDED` in predict.rs): their clocks are
   an order of magnitude worse and they were the whole Galileo tail.
+- `src/notices.rs` (planned GPS outages from NAVCEN's Operational Advisory and NANUs; untrusted text,
+  parsed strictly) and `src/withhold.rs` (which records not to publish, and the stated accuracy).
+  `withhold` replays the rules on an older predicted file. `METHOD` in predict.rs goes into
+  `gps-7d.json`; raise it when a change could move the accuracy, so the live record keeps them apart.
 - `src/orbit.rs` — force model (gravity + solid tide, Sun, Moon, relativity, ECOM2 radiation
   pressure with a smooth penumbra, optional Galileo box-wing from `src/boxwing.rs`), fixed-step
   DOP853, Levenberg-Marquardt fit with priors.
@@ -68,6 +72,10 @@ Keep both current when a result changes.
 - A backtest from a CODE file must say `--prediction-start`, since the file has no measured part.
   The time is UTC: 05:59:42Z is 06:00 GPS and made the first predicted sample 06:05, so the
   backtests use one sample earlier, 05:54:42Z.
+
+- NAVCEN's lists have traps: open-ended notices stay listed for months after the satellite is back,
+  its SOF outage file can be a month stale, and lines are typed by hand. Its pages refuse some
+  automated requests; the files under `/sites/default/files/gps/` did not.
 
 ## Running
 

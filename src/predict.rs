@@ -11,7 +11,9 @@
 //!    antenna offset (precise orbits are centre of mass).
 //! 5. Predict the clock from five days of the satellite's own broadcast clocks, as a quadratic.
 //! 6. Give each record an accuracy (URA/SISA): the population figure for its age, or more for a
-//!    satellite whose clock predicted its own last 1.5 days badly.
+//!    satellite whose clock has lately predicted itself badly.
+//! 7. Leave out what cannot be trusted: satellites about to be moved, just moved, unhealthy, or with
+//!    too poor a clock (notices.rs, withhold.rs).
 use crate::eo::{extrapolate, join_bulletin_a, last_lod, read_bulletin_a, read_erp, EarthOrientation};
 use crate::fetch::{brdc_urls, latest_code_prd, latest_igu, read_text};
 use crate::linalg::*;
@@ -20,15 +22,13 @@ use crate::orbit::{Forces, Orbit, Srp, State};
 use crate::rinex::{read_nav, Nav, Navs};
 use crate::sp3::{read_sp3, Track};
 use crate::time::*;
-use crate::{casic, rinex};
+use crate::{casic, notices, rinex, withhold};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 const STEP: f64 = 7200.0;             // one ephemeris every 2 h, as the satellites do
 const C_LIGHT: f64 = 299792458.0;
-/// 95th-percentile range error by day of age in the backtest, as metres for the URA index.
-const URA_BY_DAY: [f64; 7] = [1.6, 4.3, 7.0, 9.8, 12.3, 15.0, 18.0];
 /// Galileo satellites left out: the In-Orbit Validation satellites, whose clocks were the least
 /// predictable over 2025 (day 4-5 medians 11-35 m, 95th percentiles 100-570 m, against ~1 m for the
 /// rest; results/2026-10-18-code-prediction.md).
@@ -67,7 +67,14 @@ pub struct Options {
     /// --systems was given: build broadcast arcs for systems the orbit file lacks (otherwise only
     /// with --from-broadcast; Galileo from broadcasts is too weak to publish by default).
     pub systems_explicit: bool,
+    /// Where planned GPS outages come from (notices::load): "current", "none" or files. By default
+    /// the current ones, unless --prediction-start asks for another time than now.
+    pub advisory: Option<String>,
 }
+
+/// Which rules made a prediction, for the accuracy record: raise it when a change could move the
+/// accuracy. 1 (not written): up to 2026-12. 2: planned moves, jumps and poor clocks left out.
+pub const METHOD: u32 = 2;
 
 pub const BULLETIN_A: &str = "https://datacenter.iers.org/data/latestVersion/bulletinA.txt";
 
@@ -148,26 +155,12 @@ fn predict_sat(sv: u8, tr: &Track, recs: &[Nav], eo: &EarthOrientation, t_end: f
     if started != "warm" { fit = Some(model.fit(ts_fit, xg_fit, None)); }
     let (state, srp, fit_rms, iterations, converged) = fit.unwrap();
 
-    // How predictable this satellite's clock is: fit the clock model to the 3.5 days of broadcast
-    // history before the last 1.5 days, predict those, and take the median error. Each record's
-    // accuracy (URA/SISA) is then the larger of the population figure for its age and this
-    // satellite's own error grown with age (as the year of 2025 clocks grew, ~age^1.3, doubled
-    // for a 95th percentile). Receivers can then weight a poor clock down.
-    let hold_out_m: Option<f64> = {
-        let end = pred_start + LATENCY;
+    // How predictable this satellite's clock has been, from its broadcasts; each record's accuracy
+    // (URA/SISA) follows from it (withhold.rs).
+    let own_clock_error = {
         let mut all: BTreeMap<i64, f64> = history.iter().map(|&(t, c)| (t.round() as i64, c)).collect();
         for r in recs { all.insert(r.toc_abs.round() as i64, r.af0); }
-        let pts: Vec<(f64, f64)> = all.iter().map(|(&t, &c)| (t as f64 - end, c)).filter(|&(t, _)| t >= -5.0 * 86400.0 && t <= 0.0).collect();
-        let (fit_pts, test): (Vec<_>, Vec<_>) = pts.iter().partition(|&&(t, _)| t < -1.5 * 86400.0);
-        fit_clock_poly(&fit_pts, true).filter(|_| test.len() >= 6).map(|c| {
-            let mut e: Vec<f64> = test.iter().map(|&(t, y)| (C_LIGHT * (c[0] + c[1] * t + c[2] * t * t - y)).abs()).collect();
-            median(&mut e)
-        })
-    };
-    let accuracy = |age_days: f64| -> f64 {
-        let table = URA_BY_DAY[(age_days.max(0.0) as usize).min(URA_BY_DAY.len() - 1)];
-        let own = hold_out_m.map_or(0.0, |e| 2.0 * e * (age_days.max(0.25) / 0.75).powf(1.3));
-        table.max(own)
+        withhold::clock_error(&all.iter().map(|(&t, &c)| (t as f64, c)).collect::<Vec<_>>(), pred_start + LATENCY)
     };
     let grid: Vec<f64> = (0..).map(|i| ts[0] + 300.0 * i as f64).take_while(|&t| t <= t_end + STEP + 1.0).collect();
     let xe: Vec<V3> = model.propagate(&state, &srp, &grid).iter().zip(&grid).map(|(x, &t)| mv(&eo.c2t(t), *x)).collect();
@@ -248,7 +241,7 @@ fn predict_sat(sv: u8, tr: &Track, recs: &[Nav], eo: &EarthOrientation, t_end: f
         let sys = crate::rinex::sat_sys(sv);
         records.push((toe, Nav {
             sys, ds: if sys == 'E' { 517.0 } else { 0.0 }, p, toe_abs: toe, toc_abs: toe, af0, af1, af2: 0.0,
-            iode: (iodc as i64 & 0xFF) as f64, iodc, svacc: accuracy(age_days),
+            iode: (iodc as i64 & 0xFF) as f64, iodc, svacc: withhold::accuracy(own_clock_error, age_days),
             health: 0.0, tgd: latest.tgd, ttx: (toe - 7200.0).rem_euclid(WEEK),
         }));
         toe += STEP;
@@ -520,7 +513,7 @@ pub fn run(o: &Options) -> Result<(), String> {
     let warm_t0 = warm.values().map(|w| w.t0).fold(t0, f64::min);
     let eo = EarthOrientation::new(&erp, warm_t0, t_end + STEP);
     let jobs: Vec<(u8, &Track)> = sp3.iter()
-        .filter(|(sv, _)| navs.get(sv).and_then(|r| r.last()).map_or(false, |r| r.health == 0.0))
+        .filter(|(sv, _)| navs.get(sv).and_then(|r| withhold::newest(r)).map_or(false, |r| r.health == 0.0))
         .map(|(sv, t)| (*sv, t)).collect();
 
     let next = AtomicUsize::new(0);
@@ -543,6 +536,18 @@ pub fn run(o: &Options) -> Result<(), String> {
 
     let mut entries: Vec<(u8, Nav)> = results.iter().flat_map(|(sv, r)| r.records.iter().map(|(_, n)| (*sv, n.clone()))).collect();
     entries.sort_by(|a, b| a.1.toc_abs.partial_cmp(&b.1.toc_abs).unwrap().then(a.0.cmp(&b.0)));
+    let advisory = o.advisory.clone().unwrap_or(if o.prediction_start.is_some() || o.from_broadcast.is_some() { "none" } else { notices::CURRENT }.into());
+    let (plans, notices_status) = notices::load(&advisory, pred_start);
+    eprintln!("planned GPS outages: {notices_status}");
+    // on GitHub, also as a warning on the run's page
+    if !notices_status.starts_with("ok") && std::env::var("GITHUB_ACTIONS").is_ok() { eprintln!("::warning::planned GPS outages: {notices_status}"); }
+    let mut withheld = withhold::apply(&mut entries, &navs, &plans, pred_start);
+    // satellites in the orbit source that were not predicted at all
+    withheld.extend(sp3.keys().filter(|sv| !results.contains_key(sv)).map(|&sv| withhold::Withheld {
+        sv, from: pred_start, to: t_end, records: 0, reason: match navs.get(&sv).and_then(|r| withhold::newest(r)) {
+            None => "not broadcasting", Some(b) if b.health != 0.0 => "broadcasting as unhealthy", _ => "could not be fitted" }.into() }));
+    for w in &withheld { eprintln!("withheld {} ({} records): {}", rinex::sat_name(w.sv), w.records, w.reason); }
+    if entries.is_empty() { return Err("every record was withheld".into()); }
     // A record that will not encode (a clock rate beyond the broadcast range, say, after a bad
     // fit) is dropped and reported; one odd satellite must never stop the whole publication.
     let before = entries.len();
@@ -596,14 +601,16 @@ pub fn run(o: &Options) -> Result<(), String> {
         for (t, c) in &r.clocks { state += &format!("clk {sv} {t:.0} {c:.15e}\n"); }
     }
     std::fs::write(path("fit-state.txt"), state).map_err(|e| e.to_string())?;
-    let sats: Vec<String> = results.keys().map(|s| format!("\"{}\"", crate::rinex::sat_name(*s))).collect();
+    let published: std::collections::BTreeSet<u8> = entries.iter().map(|(sv, _)| *sv).collect();
+    let sats: Vec<String> = published.iter().map(|s| format!("\"{}\"", crate::rinex::sat_name(*s))).collect();
     let backtest = if sp3_src.contains("COD0OPSPRD") {
-        "range error median/95% at 4.5-5 days: GPS 1.8/12.2 m, Galileo 1.5/6.9 m (CODE 5-day orbit, predicting from 2026-10-13 06:00); from 2026-10-14 00:00, at 4-4.5 days: GPS 1.3/8.3 m, Galileo 0.7/5.8 m"
+        "range error median/95%, middle of 152 published predictions of October to December 2026 with today's rules applied: GPS 1.9/8.4 m at 4.5-5 days and 3.1/10.7 m at 6.5-7, Galileo 1.2/4.7 m and 5.2/10.2 m; live record: https://github.com/badriram/open-extended-ephemeris/tree/accuracy-data"
     } else {
         "range error median/95%: 0.2/0.7 m first half day, 0.6/4.3 m at 2 days, 2.2/12.3 m at 4.5-5 days, worst 14.6 m (IGS orbit of 2026-10-13 06:00); second backtest from 2026-10-14 00:00: 1.3/7.5 m at 4-4.5 days"
     };
     let json = format!(r#"{{
   "made": "{made}",
+  "method": {METHOD},
   "orbit": "{sp3_src}",
   "erp": "{erp_src}",
   "earth_rotation": "{eop_used}",
@@ -617,6 +624,8 @@ pub fn run(o: &Options) -> Result<(), String> {
   "orbit_prediction_until": "{ipu}",
   "satellites": [{sats}],
   "records": {nrec},
+  "planned_outages": "{notices_status}",
+  "withheld": [{wh}],
   "dropped_records": {ndrop},
   "casic_bytes": {nb},
   "ubx_bytes": {nub},
@@ -627,7 +636,7 @@ pub fn run(o: &Options) -> Result<(), String> {
   "self_check_vs_broadcast": {{"samples": {cn}, "median_m": {cm:.4}, "p95_m": {cp:.4}}},
   "backtest": "{backtest}"
 }}
-"#, made = iso_utc(now), bc = used.iter().map(|u| format!("\"{u}\"")).collect::<Vec<_>>().join(", "),
+"#, wh = withhold::json(&withheld), made = iso_utc(now), bc = used.iter().map(|u| format!("\"{u}\"")).collect::<Vec<_>>().join(", "),
         ps = iso_utc(pred_start), vu = iso_utc(t_end), ipu = iso_utc(t_arc_end), sats = sats.join(", "),
         nrec = entries.len(), ndrop = dropped.len(), nb = blob.len(), nub = ublob.len(), fm = median(&mut fits), fw = worst_fit,
         cold = count("cold"), warm_ = count("warm"), rej = count("warm-rejected"),

@@ -12,6 +12,7 @@ mod grade;
 mod gravity;
 mod linalg;
 mod lnav;
+mod notices;
 mod orbit;
 mod predict;
 mod record;
@@ -20,6 +21,7 @@ mod select;
 mod sp3;
 mod time;
 mod ubx;
+mod withhold;
 #[cfg(test)]
 mod tests;
 
@@ -32,9 +34,10 @@ usage:
                      [--max-check-m M] [--jobs N] [--clock line|harmonic|harmonic-drift]
                      [--no-tides] [--no-relativity] [--srp-sigma S1,...,S9]
                      [--eop BULLETIN-A-FILE|URL|none] [--systems G,E] [--source auto|code|igs]
-                     [--prediction-start YYYY-MM-DDTHH:MM:SSZ]
+                     [--prediction-start YYYY-MM-DDTHH:MM:SSZ] [--advisory current|none|FILE[,NANU...]]
   extended-ephemeris grade PREDICTED.rnx BROADCAST.rnx[.gz] ...
   extended-ephemeris record --published LIST --kept DIR --history DIR [--new] [--broadcasts DIR]
+  extended-ephemeris withhold --at TIME --out FILE [--advisory FILE] PREDICTED.rnx BROADCAST.rnx[.gz] ...
   extended-ephemeris select --format ubx|casic --out FILE [--at YYYY-MM-DDTHH:MMZ]
                      [--position LAT,LON[,HEIGHT]] [PREDICTED.rnx|URL]
   extended-ephemeris clock-backtest [--models quad:5,line:1,...] [--every HOURS] BROADCAST.rnx[.gz] ...
@@ -44,6 +47,7 @@ that, the IGS ultra-rapid orbit, GPS only) and the broadcasts it needs from BKG,
 gps-7d.rnx, gps-7d-casic.bin, gps-7d-ubx.bin, gps-7d.json and fit-state.txt to --out (default .).
 select writes a ready-to-send burst (time, optional position, the ephemerides for now) for a
 u-blox or CASIC receiver, from a predicted RINEX file (default: the published one).
+withhold applies the rules for leaving satellites out to an older predicted file, to test them.
 grade compares a predicted RINEX file with what the satellites broadcast.
 record grades every published prediction whose week has passed and appends to the history
 (scripts/grade-published.sh runs it daily).
@@ -56,6 +60,7 @@ fn main() {
         Some("-h") | Some("--help") => { println!("{USAGE}"); return; }
         Some("grade") if args.len() >= 3 => grade::run(&args[1], &args[2..]),
         Some("grade") => Err(USAGE.into()),
+        Some("withhold") => withhold::run(&args[1..]),
         Some("record") => record::run(&args[1..]),
         Some("clock-backtest") => clockbt::run(&args[1..]),
         Some("select") => select::run(&args[1..]),
@@ -73,7 +78,7 @@ fn parse(args: &[String]) -> Result<predict::Options, String> {
         out: ".".into(), sp3: None, erp: None, rinex: vec![], days: 7.0, warm: None, max_check_m: 5.0,
         jobs: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4),
         forces: orbit::Forces::default(), clock: predict::ClockModel::BroadcastQuad(5.0),
-        eop: predict::BULLETIN_A.into(), from_broadcast: None, arc_hours: 48.0, systems: vec!['G', 'E'], prediction_start: None, source: "auto".into(), systems_explicit: false,
+        eop: predict::BULLETIN_A.into(), from_broadcast: None, arc_hours: 48.0, systems: vec!['G', 'E'], prediction_start: None, source: "auto".into(), systems_explicit: false, advisory: None,
     };
     let mut i = 0;
     let val = |i: usize| args.get(i + 1).cloned().ok_or_else(|| format!("{} needs a value\n\n{USAGE}", args[i]));
@@ -88,6 +93,7 @@ fn parse(args: &[String]) -> Result<predict::Options, String> {
             "--jobs" => { o.jobs = val(i)?.parse().map_err(|_| "--jobs: a number")?; i += 2; }
             "--no-tides" => { o.forces.tides = false; i += 1; }
             "--eop" => { o.eop = val(i)?; i += 2; }
+            "--advisory" => { o.advisory = Some(val(i)?); i += 2; }
             "--no-relativity" => { o.forces.relativity = false; i += 1; }
             "--box-wing" => { o.forces.box_wing = true; i += 1; }
             "--no-antenna-offset" => { o.forces.antenna_offset = false; i += 1; }
